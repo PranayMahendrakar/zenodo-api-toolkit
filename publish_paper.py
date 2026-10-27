@@ -812,11 +812,31 @@ def main():
             print("discard it with: python delete_draft.py %s" % dep_id)
             return
 
-    r = s.post("%s/api/deposit/depositions/%s/actions/publish" % (BASE, dep_id))
-    if not r.ok:
-        die("publish failed: %s %s -- the draft is intact at %s/deposit/%s"
-            % (r.status_code, r.text[:400], BASE, dep_id))
-    rec = r.json()
+    # Zenodo answers a publish with an HTTP 500 now and then (26 Oct 2026 it
+    # froze the pipeline for a day). A 500 does not say whether the record
+    # went live, so ask: a deposition that is "done" IS published, and the
+    # answer is read from it; one still unsubmitted is safe to try again.
+    rec = None
+    for attempt in range(4):
+        try:
+            r = s.post("%s/api/deposit/depositions/%s/actions/publish" % (BASE, dep_id),
+                       timeout=120)
+            if r.ok:
+                rec = r.json()
+                break
+            why = "%s %s" % (r.status_code, r.text[:200])
+        except requests.RequestException as exc:
+            why = "network error: %s" % exc
+        state = s.get("%s/api/deposit/depositions/%s" % (BASE, dep_id), timeout=60)
+        if state.ok and state.json().get("state") == "done":
+            rec = state.json()
+            print("publish answered %s but the record is live; carrying on" % why[:60])
+            break
+        print("publish attempt %d failed (%s)" % (attempt + 1, why[:120]))
+        time.sleep(20 * (attempt + 1))
+    if rec is None:
+        die("publish failed after 4 attempts -- the draft is intact at %s/deposit/%s"
+            % (BASE, dep_id))
     doi = rec.get("doi") or ""
     rec_url = rec["links"].get("record_html", "%s/records/%s" % (BASE, dep_id))
     print("")

@@ -487,6 +487,63 @@ def in_flight() -> str | None:
     return None
 
 
+def reconcile_in_flight(draft: str, run_date: str, session=None) -> bool:
+    """Settle a paper whose publish attempt left `deposition:` and no `doi:`.
+
+    The guard that blocks every publish while one exists is right to be
+    cautious - and wrong to wait for a person. Zenodo is asked what became of
+    the deposition: published ("done") -> its DOI is recorded; still an
+    unsubmitted draft -> publishing it is safe and is retried; gone -> the
+    marker is cleared so the paper is published afresh. Anything else, or
+    Zenodo unreachable, leaves the block in place. True if it was settled.
+    """
+    import requests as _rq
+    name = os.path.basename(draft)
+    dep = field(draft, "deposition")
+    token = os.environ.get("ZENODO_TOKEN") or os.environ.get("ZENODO_ACCESS_TOKEN")
+    if not (dep and token):
+        return False
+    s = session or _rq.Session()
+    s.headers["Authorization"] = "Bearer " + token
+    base = "https://zenodo.org/api/deposit/depositions/%s" % dep
+    try:
+        r = s.get(base, timeout=60)
+        if r.status_code == 404:
+            unstamp(draft, "deposition")
+            note("deposition %s of %s no longer exists; cleared the marker." % (dep, name))
+            return True
+        if not r.ok:
+            return False
+        state = r.json()
+        if state.get("state") != "done":
+            if state.get("submitted"):
+                return False
+            for attempt in range(3):
+                p = s.post(base + "/actions/publish", timeout=120)
+                if p.ok:
+                    state = p.json()
+                    break
+                time.sleep(20 * (attempt + 1))
+            else:
+                note("deposition %s of %s is still a draft and would not publish."
+                     % (dep, name))
+                return False
+        doi = state.get("doi") or (state.get("metadata") or {}).get("doi")
+        if not doi:
+            return False
+        stamp(draft, "doi", doi)
+        url = (state.get("links") or {}).get("record_html") or ""
+        if url:
+            stamp(draft, "record_url", url)
+        unstamp(draft, "deposition")
+        mark_published(draft, doi, run_date)
+        note("settled %s: deposition %s is published as %s." % (name, dep, doi))
+        return True
+    except _rq.RequestException as exc:
+        note("could not reconcile %s with Zenodo (%s)." % (name, exc))
+        return False
+
+
 def published_dois() -> set[str]:
 
     return {d for d in (field(f, "doi") for f in drafts_md()) if d}
@@ -1717,6 +1774,9 @@ def main(argv: list[str] | None = None) -> int:
     # already be live and a second attempt would mint a second permanent
     # record for the same work.
     stuck = in_flight()
+    if stuck and not args.stage_only and args.fill_buffer is None:
+        if reconcile_in_flight(stuck, run_date):
+            stuck = in_flight()
     if stuck and not args.stage_only and args.fill_buffer is None:
         dep = field(stuck, "deposition")
         note("BLOCKED: %s carries deposition %s and no doi."

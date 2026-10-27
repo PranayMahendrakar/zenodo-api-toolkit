@@ -869,6 +869,78 @@ else:
 run_ci._held = False
 
 
+# -- a stuck deposition settles itself (2026-10-26) ----------------------------
+rc_dir = tempfile.mkdtemp(prefix="run_ci_reconcile_")
+saved_rc = (run_ci.DRAFTS, run_ci.TOPICS, run_ci.LOG)
+run_ci.DRAFTS = rc_dir
+run_ci.TOPICS = os.path.join(rc_dir, "topics.md")
+run_ci.LOG = os.path.join(rc_dir, "runner.log")
+open(run_ci.TOPICS, "w").write("## Queue\n")
+os.environ["ZENODO_TOKEN"] = "t"
+
+
+class FakeResp:
+    def __init__(self, status, body=None):
+        self.status_code, self._b = status, body or {}
+        self.ok = status < 400
+    def json(self):
+        return self._b
+
+
+class FakeSession:
+    def __init__(self, get, post=None):
+        self.headers, self._get, self._post, self.posts = {}, get, post or [], 0
+    def get(self, url, timeout=0):
+        return self._get
+    def post(self, url, timeout=0):
+        self.posts += 1
+        return self._post.pop(0)
+
+
+def stuck_paper(name):
+    p = os.path.join(rc_dir, name)
+    open(p, "w").write("---\ntitle: T\nwritten: 2026-10-18\ngated: 2026-10-18\nreviewed: 2026-10-18\ndeposition: 777\n---\nb\n")
+    return p
+
+
+run_ci.time.sleep = lambda s: None
+p1 = stuck_paper("live.md")
+fs = FakeSession(FakeResp(200, {"state": "done", "doi": "10.5281/zenodo.777",
+                                "links": {"record_html": "https://zenodo.org/record/777"}}))
+check("a deposition that went live is recorded, not left blocking",
+      (run_ci.reconcile_in_flight(p1, "2026-10-27", fs), run_ci.field(p1, "doi"),
+       run_ci.field(p1, "deposition"), run_ci.in_flight()),
+      (True, "10.5281/zenodo.777", None, None))
+check("and publishing it again is never attempted", fs.posts, 0)
+os.remove(p1)
+
+p2 = stuck_paper("draft.md")
+fs = FakeSession(FakeResp(200, {"state": "unsubmitted", "submitted": False}),
+                 [FakeResp(500), FakeResp(202, {"state": "done", "doi": "10.5281/zenodo.778"})])
+check("a deposition still a draft is published, through a 500",
+      (run_ci.reconcile_in_flight(p2, "2026-10-27", fs), run_ci.field(p2, "doi"), fs.posts),
+      (True, "10.5281/zenodo.778", 2))
+os.remove(p2)
+
+p3 = stuck_paper("gone.md")
+check("a deposition that no longer exists clears its marker",
+      (run_ci.reconcile_in_flight(p3, "2026-10-27", FakeSession(FakeResp(404))),
+       run_ci.field(p3, "deposition"), run_ci.field(p3, "doi")), (True, None, None))
+os.remove(p3)
+
+p4 = stuck_paper("unreachable.md")
+check("Zenodo erroring leaves the block in place",
+      (run_ci.reconcile_in_flight(p4, "2026-10-27", FakeSession(FakeResp(503))),
+       run_ci.field(p4, "deposition")), (False, "777"))
+p5 = stuck_paper("never.md")
+fs = FakeSession(FakeResp(200, {"state": "unsubmitted", "submitted": False}),
+                 [FakeResp(500), FakeResp(500), FakeResp(500)])
+check("a draft that will not publish stays blocked, not cleared",
+      (run_ci.reconcile_in_flight(p5, "2026-10-27", fs), run_ci.field(p5, "deposition")),
+      (False, "777"))
+run_ci.DRAFTS, run_ci.TOPICS, run_ci.LOG = saved_rc
+
+
 print("")
 print("%d passed%s" % (PASS, ", %d FAILED" % FAIL if FAIL else ""))
 sys.exit(1 if FAIL else 0)
