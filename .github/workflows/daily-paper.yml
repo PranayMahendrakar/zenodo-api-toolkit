@@ -1,5 +1,6 @@
 name: Daily paper
 
+
 # This repository is public, so Actions minutes are free. The papers are not
 # public: the drafts, the run log and the procedure live in a private content
 # repository that this workflow clones at run time and pushes back to.
