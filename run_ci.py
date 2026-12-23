@@ -537,10 +537,12 @@ def reconcile_in_flight(draft: str, run_date: str, session=None) -> bool:
     marker is cleared so the paper is published afresh. Anything else, or
     Zenodo unreachable, leaves the block in place. True if it was settled.
 
-    An unsubmitted draft with NO files is deleted instead of published. That
-    is what a timed-out upload leaves (the deposition is created first, the
-    PDF and the metadata come after), and Zenodo refuses to publish a record
-    without a file, so retrying it can never succeed. Deleting it cannot lose
+    An unsubmitted draft with NO file or NO title is deleted instead of
+    published. That is what a timed-out upload leaves (the deposition is
+    created first, the PDF and then the metadata come after), and Zenodo
+    refuses to publish a record without either, so retrying it can never
+    succeed. On 2026-12-22 the PDF landed despite a 504 and the title never
+    did. Deleting it cannot lose
     a paper: a draft is never public and its reserved DOI is never
     registered. This blocked publishing on 2026-12-14 (25205262) and again on
     2026-12-22 (25528845) until each draft was deleted by hand.
@@ -581,18 +583,32 @@ def reconcile_in_flight(draft: str, run_date: str, session=None) -> bool:
                 note("deposition %s of %s was submitted but is not done (state %r);"
                      " leaving it for a person." % (dep, name, state.get("state")))
                 return False
-            # Only an explicit empty list counts: a reply without the key says
-            # nothing about the files, so it falls through to the retry below.
-            if "files" in state and not state["files"]:
+            # A draft the attempt never finished cannot be published as it is:
+            # Zenodo refuses a record with no file, or with no title (the
+            # metadata goes on last). It has never been public and its
+            # reserved DOI was never registered, so deleting it loses nothing
+            # and the paper is published afresh. Only explicit evidence
+            # counts: a reply without the key says nothing, and falls through
+            # to the publish retry below.
+            files = state.get("files")
+            meta = state.get("metadata")
+            no_file = "files" in state and not files
+            no_title = isinstance(meta, dict) and not str(meta.get("title") or "").strip()
+            if no_file or no_title:
+                what = ("no file and no title" if no_file and no_title else
+                        "no file" if no_file else
+                        "%d file(s) but no title" % len(files or []))
                 d = s.delete(base, timeout=60)
                 if d.status_code in (201, 202, 204, 404):
                     unstamp(draft, "deposition")
-                    note("deposition %s of %s was an empty draft (the upload never"
-                         " landed); deleted it and cleared the marker." % (dep, name))
+                    note("deposition %s of %s was an unfinished draft (%s); deleted"
+                         " it and cleared the marker." % (dep, name, what))
                     return True
-                note("deposition %s of %s is an empty draft but deleting it"
-                     " failed (%s)." % (dep, name, d.status_code))
+                note("deposition %s of %s is an unfinished draft (%s) but deleting"
+                     " it failed: HTTP %s %s"
+                     % (dep, name, what, d.status_code, _zenodo_reason(d)))
                 return False
+            p = None
             for attempt in range(3):
                 p = s.post(base + "/actions/publish", timeout=120)
                 if p.ok:
@@ -600,8 +616,8 @@ def reconcile_in_flight(draft: str, run_date: str, session=None) -> bool:
                     break
                 time.sleep(20 * (attempt + 1))
             else:
-                note("deposition %s of %s is still a draft and would not publish."
-                     % (dep, name))
+                note("deposition %s of %s is still a draft and would not publish:"
+                     " HTTP %s %s" % (dep, name, p.status_code, _zenodo_reason(p)))
                 return False
         doi = state.get("doi") or (state.get("metadata") or {}).get("doi")
         if not doi:

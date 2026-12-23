@@ -966,13 +966,24 @@ os.remove(p7)
 
 p8 = stuck_paper("has-file.md")
 fs = FakeSession(FakeResp(200, {"state": "unsubmitted", "submitted": False,
-                                "files": [{"filename": "x.pdf"}]}),
+                                "files": [{"filename": "x.pdf"}],
+                                "metadata": {"title": "T"}}),
                  [FakeResp(202, {"state": "done", "doi": "10.5281/zenodo.779"})],
                  delete=FakeResp(204))
 check("a draft that holds its file is published, never deleted",
       (run_ci.reconcile_in_flight(p8, "2026-10-27", fs), run_ci.field(p8, "doi"),
        fs.deletes), (True, "10.5281/zenodo.779", 0))
 os.remove(p8)
+
+p11 = stuck_paper("untitled.md")
+fs = FakeSession(FakeResp(200, {"state": "unsubmitted", "submitted": False,
+                                "files": [{"filename": "x.pdf"}],
+                                "metadata": {"upload_type": "publication"}}),
+                 delete=FakeResp(204))
+check("a draft whose file landed but whose title never did is deleted, not published",
+      (run_ci.reconcile_in_flight(p11, "2026-10-27", fs), run_ci.field(p11, "deposition"),
+       fs.deletes, fs.posts), (True, None, 1, 0))
+os.remove(p11)
 
 p9 = stuck_paper("submitted-empty.md")
 fs = FakeSession(FakeResp(200, {"state": "inprogress", "submitted": True, "files": []}),
