@@ -889,13 +889,17 @@ class FakeResp:
 
 
 class FakeSession:
-    def __init__(self, get, post=None):
+    def __init__(self, get, post=None, delete=None):
         self.headers, self._get, self._post, self.posts = {}, get, post or [], 0
+        self._delete, self.deletes = delete, 0
     def get(self, url, timeout=0):
         return self._get
     def post(self, url, timeout=0):
         self.posts += 1
         return self._post.pop(0)
+    def delete(self, url, timeout=0):
+        self.deletes += 1
+        return self._delete
 
 
 def stuck_paper(name):
@@ -939,6 +943,44 @@ fs = FakeSession(FakeResp(200, {"state": "unsubmitted", "submitted": False}),
 check("a draft that will not publish stays blocked, not cleared",
       (run_ci.reconcile_in_flight(p5, "2026-10-27", fs), run_ci.field(p5, "deposition")),
       (False, "777"))
+os.remove(p5)
+os.remove(p4)
+
+# -- an empty draft left by a timed-out upload clears itself (2026-12-23) ------
+p6 = stuck_paper("empty.md")
+fs = FakeSession(FakeResp(200, {"state": "unsubmitted", "submitted": False, "files": []}),
+                 delete=FakeResp(204))
+check("an empty draft is deleted and its marker cleared, never published",
+      (run_ci.reconcile_in_flight(p6, "2026-10-27", fs), run_ci.field(p6, "deposition"),
+       run_ci.field(p6, "doi"), fs.deletes, fs.posts, run_ci.in_flight()),
+      (True, None, None, 1, 0, None))
+os.remove(p6)
+
+p7 = stuck_paper("empty-undeletable.md")
+fs = FakeSession(FakeResp(200, {"state": "unsubmitted", "submitted": False, "files": []}),
+                 delete=FakeResp(503))
+check("an empty draft that will not delete stays blocked",
+      (run_ci.reconcile_in_flight(p7, "2026-10-27", fs), run_ci.field(p7, "deposition"),
+       fs.posts), (False, "777", 0))
+os.remove(p7)
+
+p8 = stuck_paper("has-file.md")
+fs = FakeSession(FakeResp(200, {"state": "unsubmitted", "submitted": False,
+                                "files": [{"filename": "x.pdf"}]}),
+                 [FakeResp(202, {"state": "done", "doi": "10.5281/zenodo.779"})],
+                 delete=FakeResp(204))
+check("a draft that holds its file is published, never deleted",
+      (run_ci.reconcile_in_flight(p8, "2026-10-27", fs), run_ci.field(p8, "doi"),
+       fs.deletes), (True, "10.5281/zenodo.779", 0))
+os.remove(p8)
+
+p9 = stuck_paper("submitted-empty.md")
+fs = FakeSession(FakeResp(200, {"state": "inprogress", "submitted": True, "files": []}),
+                 delete=FakeResp(204))
+check("a submitted record is never deleted, even with no files listed",
+      (run_ci.reconcile_in_flight(p9, "2026-10-27", fs), run_ci.field(p9, "deposition"),
+       fs.deletes), (False, "777", 0))
+os.remove(p9)
 run_ci.DRAFTS, run_ci.TOPICS, run_ci.LOG = saved_rc
 
 

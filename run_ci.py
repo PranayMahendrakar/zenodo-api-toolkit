@@ -496,6 +496,14 @@ def reconcile_in_flight(draft: str, run_date: str, session=None) -> bool:
     unsubmitted draft -> publishing it is safe and is retried; gone -> the
     marker is cleared so the paper is published afresh. Anything else, or
     Zenodo unreachable, leaves the block in place. True if it was settled.
+
+    An unsubmitted draft with NO files is deleted instead of published. That
+    is what a timed-out upload leaves (the deposition is created first, the
+    PDF and the metadata come after), and Zenodo refuses to publish a record
+    without a file, so retrying it can never succeed. Deleting it cannot lose
+    a paper: a draft is never public and its reserved DOI is never
+    registered. This blocked publishing on 2026-12-14 (25205262) and again on
+    2026-12-22 (25528845) until each draft was deleted by hand.
     """
     import requests as _rq
     name = os.path.basename(draft)
@@ -517,6 +525,18 @@ def reconcile_in_flight(draft: str, run_date: str, session=None) -> bool:
         state = r.json()
         if state.get("state") != "done":
             if state.get("submitted"):
+                return False
+            # Only an explicit empty list counts: a reply without the key says
+            # nothing about the files, so it falls through to the retry below.
+            if "files" in state and not state["files"]:
+                d = s.delete(base, timeout=60)
+                if d.status_code in (201, 202, 204, 404):
+                    unstamp(draft, "deposition")
+                    note("deposition %s of %s was an empty draft (the upload never"
+                         " landed); deleted it and cleared the marker." % (dep, name))
+                    return True
+                note("deposition %s of %s is an empty draft but deleting it"
+                     " failed (%s)." % (dep, name, d.status_code))
                 return False
             for attempt in range(3):
                 p = s.post(base + "/actions/publish", timeout=120)

@@ -757,10 +757,27 @@ def main():
             print("note: could not render with the DOI (exit %d); uploading the"
                   " gated PDF without it" % rc)
 
-    with open(upload, "rb") as fh:
-        r = s.put("%s/%s" % (bucket, os.path.basename(pdf)), data=fh)
-    if not r.ok:
-        die("upload failed: %s %s" % (r.status_code, r.text[:300]))
+    # Retried: Zenodo's gateway answers 502/503/504 under load (2026-12-14 and
+    # 2026-12-22 each lost a slot to one 504 here). A PUT to the bucket
+    # replaces the file of that name, so a second attempt can never leave two
+    # files. A network error counts as a failed attempt, not a crash.
+    r, last = None, ""
+    for attempt in range(4):
+        if attempt:
+            wait = 30 * attempt
+            print("upload attempt %d failed (%s); retrying in %ds" % (attempt, last, wait))
+            time.sleep(wait)
+        try:
+            with open(upload, "rb") as fh:
+                r = s.put("%s/%s" % (bucket, os.path.basename(pdf)), data=fh, timeout=300)
+        except requests.RequestException as exc:
+            r, last = None, type(exc).__name__
+            continue
+        if r.ok or r.status_code not in (429, 500, 502, 503, 504):
+            break
+        last = str(r.status_code)
+    if r is None or not r.ok:
+        die("upload failed: %s" % (last if r is None else "%s %s" % (r.status_code, r.text[:300])))
     if upload != pdf:
         shutil.copyfile(upload, pdf)            # the repo keeps what Zenodo has
     print("uploaded %s bytes, checksum %s" % (r.json()["size"], r.json()["checksum"]))
