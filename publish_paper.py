@@ -616,7 +616,10 @@ def main():
         return
 
     s = requests.Session()
-    s.headers.update({"Authorization": "Bearer %s" % token})
+    s.headers.update({"Authorization": "Bearer %s" % token,
+                      # not the default python-requests agent, which
+                      # Zenodo's traffic filter refuses from CI
+                      "User-Agent": "zenodo-api-toolkit/1.0 (+https://github.com/PranayMahendrakar/zenodo-api-toolkit)"})
 
     # Refuse to upload a paper that is already on the account.
     #

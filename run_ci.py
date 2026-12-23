@@ -487,6 +487,9 @@ def in_flight() -> str | None:
     return None
 
 
+ZENODO_UA = "zenodo-api-toolkit/1.0 (+https://github.com/PranayMahendrakar/zenodo-api-toolkit)"
+
+
 def _zenodo_reason(resp) -> str:
     """Zenodo's own short reason for an error reply, never the whole body."""
     try:
@@ -498,7 +501,9 @@ def _zenodo_reason(resp) -> str:
         return "(%s)" % str(msg)[:160]
     # Not Zenodo's own JSON: say what it was, so a proxy page or an empty
     # reply can be told apart from a real permission answer.
-    text = " ".join((getattr(resp, "text", "") or "").split())[:120]
+    raw = getattr(resp, "text", "") or ""
+    raw = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", raw)
+    text = " ".join(re.sub(r"<[^>]+>", " ", raw).split())[:400]
     kind = (getattr(resp, "headers", None) or {}).get("content-type", "?")
     return "[%s] %s" % (kind, text or "(empty body)")
 
@@ -548,6 +553,9 @@ def reconcile_in_flight(draft: str, run_date: str, session=None) -> bool:
         return False
     s = session or _rq.Session()
     s.headers["Authorization"] = "Bearer " + token
+    # The default "python-requests/x" agent is what traffic filters refuse
+    # first; Zenodo answered it with an HTML 403 page from CI on 2026-12-24.
+    s.headers["User-Agent"] = ZENODO_UA
     base = "https://zenodo.org/api/deposit/depositions/%s" % dep
     try:
         # Every way out below says why in the log. On 2026-12-24 this step
