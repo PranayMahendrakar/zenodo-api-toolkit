@@ -494,7 +494,32 @@ def _zenodo_reason(resp) -> str:
         msg = body.get("message") if isinstance(body, dict) else None
     except ValueError:
         msg = None
-    return ("(%s)" % str(msg)[:160]) if msg else ""
+    if msg:
+        return "(%s)" % str(msg)[:160]
+    # Not Zenodo's own JSON: say what it was, so a proxy page or an empty
+    # reply can be told apart from a real permission answer.
+    text = " ".join((getattr(resp, "text", "") or "").split())[:120]
+    kind = (getattr(resp, "headers", None) or {}).get("content-type", "?")
+    return "[%s] %s" % (kind, text or "(empty body)")
+
+
+def _probe_token(s) -> str:
+    """One line on whether the token can list its own depositions at all."""
+    try:
+        r = s.get("https://zenodo.org/api/deposit/depositions",
+                  params={"size": 25, "sort": "mostrecent"}, timeout=60)
+    except Exception as exc:                      # diagnostics never raise
+        return "listing own depositions failed (%s)" % type(exc).__name__
+    if not r.ok:
+        return "the token itself is refused: listing own depositions gave HTTP %s %s" % (
+            r.status_code, _zenodo_reason(r))
+    try:
+        mine = r.json()
+    except ValueError:
+        return "the token works, but the listing was not JSON"
+    return "the token works; recent own depositions: %s" % ", ".join(
+        "%s(%s,%d files)" % (d.get("id"), d.get("state"), len(d.get("files") or []))
+        for d in mine[:8]) if isinstance(mine, list) else "the token works"
 
 
 def reconcile_in_flight(draft: str, run_date: str, session=None) -> bool:
@@ -539,6 +564,8 @@ def reconcile_in_flight(draft: str, run_date: str, session=None) -> bool:
         if not r.ok:
             note("could not read deposition %s of %s from Zenodo: HTTP %s %s"
                  % (dep, name, r.status_code, _zenodo_reason(r)))
+            if r.status_code in (401, 403):
+                note("        %s" % _probe_token(s))
             return False
         state = r.json()
         if state.get("state") != "done":

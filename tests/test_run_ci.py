@@ -981,6 +981,12 @@ check("a submitted record is never deleted, even with no files listed",
       (run_ci.reconcile_in_flight(p9, "2026-10-27", fs), run_ci.field(p9, "deposition"),
        fs.deletes), (False, "777", 0))
 os.remove(p9)
+
+p10 = stuck_paper("forbidden.md")
+check("a 403 on the deposition leaves the block in place and does not raise",
+      (run_ci.reconcile_in_flight(p10, "2026-10-27", FakeSession(FakeResp(403))),
+       run_ci.field(p10, "deposition")), (False, "777"))
+os.remove(p10)
 run_ci.DRAFTS, run_ci.TOPICS, run_ci.LOG = saved_rc
 
 
