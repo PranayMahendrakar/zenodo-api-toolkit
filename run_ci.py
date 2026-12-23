@@ -487,6 +487,16 @@ def in_flight() -> str | None:
     return None
 
 
+def _zenodo_reason(resp) -> str:
+    """Zenodo's own short reason for an error reply, never the whole body."""
+    try:
+        body = resp.json()
+        msg = body.get("message") if isinstance(body, dict) else None
+    except ValueError:
+        msg = None
+    return ("(%s)" % str(msg)[:160]) if msg else ""
+
+
 def reconcile_in_flight(draft: str, run_date: str, session=None) -> bool:
     """Settle a paper whose publish attempt left `deposition:` and no `doi:`.
 
@@ -515,16 +525,26 @@ def reconcile_in_flight(draft: str, run_date: str, session=None) -> bool:
     s.headers["Authorization"] = "Bearer " + token
     base = "https://zenodo.org/api/deposit/depositions/%s" % dep
     try:
-        r = s.get(base, timeout=60)
+        # Every way out below says why in the log. On 2026-12-24 this step
+        # returned False without a word and the run only said BLOCKED.
+        for attempt in range(3):
+            r = s.get(base, timeout=60)
+            if r.status_code not in (429, 500, 502, 503, 504):
+                break
+            time.sleep(20 * (attempt + 1))
         if r.status_code == 404:
             unstamp(draft, "deposition")
             note("deposition %s of %s no longer exists; cleared the marker." % (dep, name))
             return True
         if not r.ok:
+            note("could not read deposition %s of %s from Zenodo: HTTP %s %s"
+                 % (dep, name, r.status_code, _zenodo_reason(r)))
             return False
         state = r.json()
         if state.get("state") != "done":
             if state.get("submitted"):
+                note("deposition %s of %s was submitted but is not done (state %r);"
+                     " leaving it for a person." % (dep, name, state.get("state")))
                 return False
             # Only an explicit empty list counts: a reply without the key says
             # nothing about the files, so it falls through to the retry below.
@@ -550,6 +570,8 @@ def reconcile_in_flight(draft: str, run_date: str, session=None) -> bool:
                 return False
         doi = state.get("doi") or (state.get("metadata") or {}).get("doi")
         if not doi:
+            note("deposition %s of %s is published but Zenodo gave no DOI for it."
+                 % (dep, name))
             return False
         stamp(draft, "doi", doi)
         url = (state.get("links") or {}).get("record_html") or ""
